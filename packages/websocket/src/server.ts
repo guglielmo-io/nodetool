@@ -212,6 +212,7 @@ const LOCAL_USER_ID = "1";
 /** How long an MCP OAuth client nobody ever approved is kept before the
  * periodic cleanup deletes it. */
 const UNUSED_OAUTH_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+import { createAssetConnection } from "@nodetool-ai/daemon-store/node";
 import type { SdkV1RouteApiOptions } from "./routes/sdk-v1.js";
 import { TRPC_MAX_BATCH_SIZE } from "@nodetool-ai/protocol";
 import { handleMcpHttpRequest } from "./mcp-server.js";
@@ -820,6 +821,7 @@ let closeDbPromise: Promise<void> | null = null;
 let pendingPostgresOpen: Promise<void> | null = null;
 let pendingDaemonConnect: Promise<DaemonClient | null> | null = null;
 let activeDaemonClient: DaemonClient | null = null;
+let assetConnection: ReturnType<typeof createAssetConnection> | null = null;
 let pendingDaemonChangeFeedOpen: Promise<DaemonChangeFeedBridge | null> | null = null;
 let daemonChangeFeedBridge: DaemonChangeFeedBridge | null = null;
 let daemonModelFlushBridge: DaemonModelFlushBridge | null = null;
@@ -1010,6 +1012,7 @@ const closeParentDb = (): Promise<void> => {
     !pendingPostgresOpen &&
     !pendingDaemonConnect &&
     !activeDaemonClient &&
+    !assetConnection &&
     !pendingDaemonChangeFeedOpen &&
     !daemonChangeFeedBridge &&
     !daemonModelFlushBridge &&
@@ -1025,6 +1028,7 @@ const closeParentDb = (): Promise<void> => {
     !pendingPostgresOpen &&
     !pendingDaemonConnect &&
     !activeDaemonClient &&
+    !assetConnection &&
     !pendingDaemonChangeFeedOpen &&
     !daemonChangeFeedBridge &&
     !daemonModelFlushBridge &&
@@ -1056,6 +1060,9 @@ const closeParentDb = (): Promise<void> => {
     if (pendingDaemonConnect) {
       await pendingDaemonConnect.catch(() => undefined);
     }
+    const assets = assetConnection;
+    assetConnection = null;
+    await assets?.close();
     await closeDaemonBridgesIfAny();
     await closeResourceChangeChannelIfAny();
     if (dbOpened) {
@@ -1635,6 +1642,12 @@ async function initializeDatabaseAndServices(
     activeDaemonClient = client;
     initDaemonDb(client, { ownsClient: true });
     dbOpened = true;
+    assetConnection = createAssetConnection(() => DaemonClient.connect({
+      database: effectiveDbPath,
+      identity: { kind: "trusted", name: "nodetool-server-assets" },
+      want: [DaemonCapability.rowsRead, DaemonCapability.changes],
+      start: false
+    }));
     usingDaemonDb = true;
     localTriggerOwnership = resolveDaemonTriggerOwnership(client);
     setActiveDaemonStoreClient(client);
@@ -3169,6 +3182,9 @@ const sdkModelDownloadService = createSdkV1ModelDownloadService({
 });
 
 const apiOptions: SdkV1RouteApiOptions = {
+  nativeAssets: (userId) => usingDaemonDb && assetConnection && userId === LOCAL_DAEMON_OWNER_ID
+    ? assetConnection.service()
+    : undefined,
   metadataRoots,
   registry,
   getPythonBridgeReady,
